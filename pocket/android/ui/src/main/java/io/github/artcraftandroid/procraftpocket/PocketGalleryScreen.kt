@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -31,7 +32,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,11 +49,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,6 +63,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.artcraftandroid.procraft.core.CanvasPreset
+import io.github.artcraftandroid.procraft.core.GalleryEntry
 import io.github.artcraftandroid.procraft.core.presetLabel
 import io.github.artcraftandroid.procraft.core.profileChip
 import io.github.artcraftandroid.procraft.core.standardPresets
@@ -66,6 +74,14 @@ import kotlinx.coroutines.withContext
 /** The gallery: the wordmark, the artworks two across (three turned), and the toolbar at the bottom right. */
 @Composable
 fun PocketGallery(vm: PocketViewModel) {
+    if (vm.showingVault) {
+        PrivateVaultGallery(vm)
+        return
+    }
+    if (vm.showingTrash) {
+        RecentlyDeletedGallery(vm)
+        return
+    }
     val c = LocalPocketColors.current
     val metrics = LocalContext.current.resources.displayMetrics
     var selecting by remember { mutableStateOf(false) }
@@ -74,6 +90,18 @@ fun PocketGallery(vm: PocketViewModel) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     var previewing by remember { mutableStateOf<List<GalleryItem>?>(null) }
     val toolAt = remember { List(5) { AnchorBox() } }
+    var query by remember(vm.galleryFolder) { mutableStateOf("") }
+    var filter by remember(vm.galleryFolder) { mutableStateOf(GalleryFilter.All) }
+    var renaming by remember { mutableStateOf<GalleryEntry.Stack?>(null) }
+    var moving by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
+    val stacks = vm.galleryEntries.filterIsInstance<GalleryEntry.Stack>()
+    val folder = stacks.firstOrNull { it.dir == vm.galleryFolder }
+    val localItems = if (folder != null) galleryItems(listOf(folder)) else if (query.isNotBlank() || filter == GalleryFilter.Recent || filter == GalleryFilter.Favorites) vm.items
+        else galleryItems(vm.galleryEntries.filterIsInstance<GalleryEntry.Artwork>())
+    val visible = filterGallery(localItems, query, filter, vm.favorites, vm.artworkTags)
+    val visibleStacks = if (folder == null && filter in listOf(GalleryFilter.All, GalleryFilter.Name, GalleryFilter.Size)) stacks.filter { it.name.contains(query.trim(), ignoreCase = true) } else emptyList()
+    fun clearSelection() { selecting = false; picked = emptySet() }
     fun tell(what: String) = android.widget.Toast.makeText(context, what, android.widget.Toast.LENGTH_SHORT).show()
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> u?.let { vm.importPhoto(it) } }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { us ->
@@ -88,6 +116,47 @@ fun PocketGallery(vm: PocketViewModel) {
         val grid = galleryGrid(maxWidth, landscape, side)
         Column(Modifier.fillMaxSize()) {
             Wordmark(Modifier.padding(start = if (landscape) side else PocketSize.GalleryTitleX, top = if (landscape) 26.dp else top + 26.dp))
+            Row(Modifier.fillMaxWidth().padding(horizontal = grid.left, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (folder != null) {
+                    Text("‹ Gallery", Modifier.clickable { vm.openGalleryFolder(null); clearSelection() }.padding(end = 12.dp), color = c.accent, fontSize = 14.sp)
+                    Text(folder.name, color = c.galleryTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            BasicTextField(
+                value = query, onValueChange = { query = it; picked = emptySet() }, singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = grid.left, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(c.glass).padding(12.dp),
+                textStyle = TextStyle(color = c.galleryTitle, fontSize = 16.sp), cursorBrush = SolidColor(c.accent),
+                decorationBox = { field -> Box { if (query.isEmpty()) Text("Search artwork", color = c.gallerySize, fontSize = 16.sp); field() } },
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = grid.left, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!selecting) {
+                    for (option in GalleryFilter.entries) GalleryChip(option.label, filter == option) { filter = option }
+                    if (folder == null) {
+                        GalleryChip("Private vault", false) { if (!vm.busy) vm.showVault(true) }
+                        GalleryChip("Recently deleted", false) { if (!vm.busy) vm.showTrash(true) }
+                    }
+                } else {
+                    GalleryChip("Favorite", picked.isNotEmpty() && picked.all { vm.isFavorite(it) }) { if (picked.isNotEmpty()) vm.toggleFavorites(picked) }
+                    GalleryChip("Move to…", false) { if (picked.isNotEmpty()) moving = true }
+                    GalleryChip("Tags", false) { if (picked.isNotEmpty()) tagging = true }
+                    GalleryChip("Make private", false) {
+                        val chosen = picked
+                        if (chosen.isNotEmpty() && !vm.busy) vm.alert = AlertShown(
+                            "Move to Private Vault?",
+                            "Selected artworks will be encrypted. To edit them again, authenticate and restore them to the gallery. Keep a separate backup.",
+                            "Continue", danger = false,
+                        ) {
+                            VaultAuthentication.request(context, "Protect selected artwork") { ok, error ->
+                                if (ok) vm.lockPrivate(chosen) { message -> tell(message); clearSelection() }
+                                else if (error != null) tell(error)
+                            }
+                        }
+                    }
+                    if (folder != null && picked.size == 1) GalleryChip("Set cover", false) {
+                        vm.setFolderCover(folder.dir, picked.first()); clearSelection()
+                    }
+                }
+            }
             LazyVerticalGrid(
                 GridCells.Fixed(grid.columns),
                 Modifier.fillMaxSize(),
@@ -95,8 +164,11 @@ fun PocketGallery(vm: PocketViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
                 verticalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
             ) {
-                items(vm.items, key = { it.dir }) { item ->
-                    GalleryCell(item, grid, selecting, item.dir in picked) {
+                items(visibleStacks, key = { it.dir }) { stack ->
+                    GalleryStackCell(stack, grid, vm.folderCovers[java.io.File(stack.dir).name], onOpen = { vm.openGalleryFolder(stack.dir); clearSelection() }, onRename = { renaming = stack })
+                }
+                items(visible, key = { it.dir }) { item ->
+                    GalleryCell(item, grid, selecting, item.dir in picked, vm.isFavorite(item.dir)) {
                         if (selecting) picked = if (item.dir in picked) picked - item.dir else picked + item.dir else if (!vm.busy) vm.open(item)
                     }
                 }
@@ -117,7 +189,7 @@ fun PocketGallery(vm: PocketViewModel) {
                 )
             } else {
                 listOf(
-                    PcIcons.CardStack to { vm.stackArtworks(picked); picked = emptySet() },
+                    PcIcons.CardStack to { if (folder == null && picked.size > 1 && picked.all { dir -> vm.galleryEntries.any { it is GalleryEntry.Artwork && it.artwork.dir == dir } }) { vm.stackArtworks(picked); picked = emptySet() } else tell("Select two or more artworks in the gallery to create a stack.") },
                     PcIcons.Preview to { vm.items.filter { it.dir in picked }.takeIf { it.isNotEmpty() }?.let { previewing = it }; Unit },
                     PcIcons.ShareOut to {
                         val chosen = picked
@@ -133,7 +205,7 @@ fun PocketGallery(vm: PocketViewModel) {
                     PcIcons.Trash to {
                         val chosen = picked
                         if (chosen.isNotEmpty()) {
-                            vm.alert = AlertShown(if (chosen.size == 1) "Delete this artwork?" else "Delete these artworks?", "You can't undo this.", "Delete") {
+                            vm.alert = AlertShown(if (chosen.size == 1) "Move artwork to Recently Deleted?" else "Move artworks to Recently Deleted?", "You can restore them from Recently Deleted.", "Move") {
                                 vm.deleteArtworks(chosen)
                                 picked = emptySet()
                             }
@@ -147,14 +219,14 @@ fun PocketGallery(vm: PocketViewModel) {
             ) {
                 for ((i, tool) in tools.withIndex()) {
                     val (icon, act) = tool
-                    Box(Modifier.size(PocketSize.GalleryToolbarPitch, 45.dp).anchored(toolAt[i], density).clickable(onClick = act), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(PocketSize.GalleryToolbarPitch, 45.dp).anchored(toolAt[i], density).clickable(enabled = !vm.busy, onClick = act), contentAlignment = Alignment.Center) {
                         Icon(icon, null, Modifier.size(30.dp), tint = c.glyph)
                     }
                 }
             }
             Box(
                 Modifier.size(PocketSize.GalleryNewButton).shadow(6.dp, CircleShape).clip(CircleShape).background(if (selecting) c.accent else c.glass)
-                    .clickable {
+                    .clickable(enabled = !vm.busy) {
                         if (selecting) {
                             selecting = false
                             picked = emptySet()
@@ -167,11 +239,127 @@ fun PocketGallery(vm: PocketViewModel) {
                 Icon(if (selecting) PcIcons.Tick else PcIcons.Add, null, Modifier.size(30.dp), tint = if (selecting) c.onAccent else c.glyph)
             }
         }
+        renaming?.let { stack ->
+            var name by remember(stack.dir) { mutableStateOf(stack.name) }
+            AlertDialog(
+                onDismissRequest = { renaming = null },
+                containerColor = c.gallery,
+                title = { Text("Rename stack", color = c.galleryTitle) },
+                text = { BasicTextField(name, { name = it }, singleLine = true, textStyle = TextStyle(color = c.galleryTitle, fontSize = 16.sp), cursorBrush = SolidColor(c.accent)) },
+                confirmButton = { TextButton(onClick = { vm.renameGalleryStack(stack.dir, name.trim()); renaming = null }, enabled = name.isNotBlank()) { Text("Rename", color = c.accent) } },
+                dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel", color = c.gallerySize) } },
+            )
+        }
+        if (tagging) {
+            var tags by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { tagging = false },
+                containerColor = c.gallery,
+                title = { Text("Artwork tags", color = c.galleryTitle) },
+                text = {
+                    Column {
+                        Text("Add comma-separated tags. Search matches artwork names and tags.", color = c.gallerySize, fontSize = 13.sp)
+                        BasicTextField(tags, { tags = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
+                            textStyle = TextStyle(color = c.galleryTitle, fontSize = 16.sp), cursorBrush = SolidColor(c.accent))
+                        Text("Clear existing tags", Modifier.clickable { vm.clearArtworkTags(picked); tagging = false }.padding(vertical = 8.dp), color = c.accent)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.addArtworkTags(picked, tags); tagging = false }, enabled = tags.isNotBlank()) { Text("Add tags", color = c.accent) } },
+                dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel", color = c.gallerySize) } },
+            )
+        }
+        if (moving) AlertDialog(
+            onDismissRequest = { moving = false },
+            containerColor = c.gallery,
+            title = { Text("Move artwork", color = c.galleryTitle) },
+            text = {
+                Column(Modifier.height(220.dp).verticalScroll(rememberScrollState())) {
+                    for ((dir, name) in listOf(null to "Gallery") + stacks.map { it.dir to it.name }) {
+                        if (dir != vm.galleryFolder) Text(name, Modifier.fillMaxWidth().clickable {
+                            vm.moveGalleryArtworks(picked, dir); moving = false; clearSelection()
+                        }.padding(12.dp), color = c.galleryTitle)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { moving = false }) { Text("Cancel", color = c.accent) } },
+        )
         if (vm.newCanvasOpen) NewCanvasSheet(vm, metrics.widthPixels, metrics.heightPixels)
         if (vm.customCanvasOpen) CustomCanvasPage(vm)
         previewing?.let { GalleryPreview(it) { previewing = null } }
         // a menu and the alert asking before something goes, over everything
         vm.menu?.let { MenuLayer(it) { vm.menu = null } }
+        vm.alert?.let { AlertLayer(it) { vm.alert = null } }
+    }
+}
+
+@Composable
+private fun GalleryChip(label: String, selected: Boolean, onTap: () -> Unit) {
+    val c = LocalPocketColors.current
+    Text(label, Modifier.clip(CircleShape).background(if (selected) c.accent else c.glass).clickable(onClick = onTap).padding(horizontal = 12.dp, vertical = 8.dp),
+        color = if (selected) c.onAccent else c.galleryName, fontSize = 13.sp, maxLines = 1)
+}
+
+@Composable
+private fun GalleryStackCell(stack: GalleryEntry.Stack, grid: GalleryGrid, coverId: String?, onOpen: () -> Unit, onRename: () -> Unit) {
+    val c = LocalPocketColors.current
+    Box(Modifier.size(grid.cell)) {
+        Box(Modifier.fillMaxWidth().height(grid.nameTop - 12.dp).clickable(onClick = onOpen), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.padding(bottom = 10.dp).size(grid.thumbBox).clip(RoundedCornerShape(12.dp)).background(c.glass), contentAlignment = Alignment.Center) {
+                val artwork = stack.artworks.firstOrNull { java.io.File(it.dir).name == coverId } ?: stack.artworks.firstOrNull()
+                if (artwork != null) {
+                    val cover = GalleryItem(artwork.dir, artwork.name, artwork.width.toInt(), artwork.height.toInt(), artwork.modifiedMs)
+                    Thumbnail(cover)
+                    Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(28.dp).clip(CircleShape).background(c.glass), contentAlignment = Alignment.Center) {
+                        Icon(PcIcons.CardStack, "Open stack", Modifier.size(18.dp), tint = c.glyph)
+                    }
+                } else Icon(PcIcons.CardStack, "Open stack", Modifier.size(48.dp), tint = c.glyph)
+            }
+        }
+        Column(Modifier.fillMaxWidth().offset(y = grid.nameTop - 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(stack.name, Modifier.clickable(onClick = onOpen), color = c.galleryName, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${stack.artworks.size} artworks · Rename", Modifier.clickable(onClick = onRename), color = c.gallerySize, fontSize = 10.5.sp, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun RecentlyDeletedGallery(vm: PocketViewModel) {
+    val c = LocalPocketColors.current
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.gallery)) {
+        val insets = WindowInsets.safeDrawing.asPaddingValues()
+        val landscape = maxWidth > maxHeight
+        val grid = galleryGrid(maxWidth, landscape, insets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr))
+        Column(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("‹ Gallery", Modifier.clickable { vm.showTrash(false) }, color = c.accent, fontSize = 15.sp)
+                Spacer(Modifier.width(16.dp))
+                Text("Recently Deleted", color = c.galleryTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GalleryChip("Restore", false) { if (picked.isNotEmpty()) { vm.restoreTrash(picked); picked = emptySet() } }
+                GalleryChip("Delete permanently", false) {
+                    val chosen = picked
+                    if (chosen.isNotEmpty()) vm.alert = AlertShown("Permanently delete selected artwork?", "This cannot be undone.", "Delete") {
+                        vm.permanentlyDeleteTrash(chosen)
+                        picked = emptySet()
+                    }
+                }
+            }
+            if (vm.trashItems.isEmpty()) Text("No deleted artwork", Modifier.padding(16.dp), color = c.gallerySize)
+            LazyVerticalGrid(
+                GridCells.Fixed(grid.columns), Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = grid.left, end = grid.left, top = 8.dp, bottom = insets.calculateBottomPadding() + 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
+                verticalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
+            ) {
+                items(vm.trashItems, key = { it.dir }) { item ->
+                    GalleryCell(item, grid, true, item.dir in picked, false) {
+                        picked = if (item.dir in picked) picked - item.dir else picked + item.dir
+                    }
+                }
+            }
+        }
         vm.alert?.let { AlertLayer(it) { vm.alert = null } }
     }
 }
@@ -190,7 +378,7 @@ private fun Wordmark(modifier: Modifier) {
 }
 
 @Composable
-private fun GalleryCell(item: GalleryItem, grid: GalleryGrid, selecting: Boolean, picked: Boolean, onTap: () -> Unit) {
+private fun GalleryCell(item: GalleryItem, grid: GalleryGrid, selecting: Boolean, picked: Boolean, favorite: Boolean, onTap: () -> Unit) {
     val c = LocalPocketColors.current
     Box(Modifier.size(grid.cell).clickable(onClick = onTap)) {
         val (w, h) = thumbnailFit(item.width, item.height, grid.thumbBox, grid.cell)
@@ -208,7 +396,7 @@ private fun GalleryCell(item: GalleryItem, grid: GalleryGrid, selecting: Boolean
             }
         }
         Column(Modifier.fillMaxWidth().offset(y = grid.nameTop - 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(item.name, color = c.galleryName, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (favorite) "★ ${item.name}" else item.name, color = c.galleryName, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${item.width} × ${item.height}px", color = c.gallerySize, fontSize = 10.5.sp, maxLines = 1)
         }
     }

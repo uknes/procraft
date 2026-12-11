@@ -15,6 +15,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.procraft.core.AnimationSettings
 import io.github.artcraftandroid.procraft.core.ArtworkStore
+import io.github.artcraftandroid.procraft.core.GalleryEntry
 import io.github.artcraftandroid.procraft.core.animationNextDue
 import io.github.artcraftandroid.procraft.core.animationNextStep
 import io.github.artcraftandroid.procraft.core.CanvasPreset
@@ -67,6 +68,213 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
 
     var items by mutableStateOf<List<GalleryItem>>(emptyList())
         private set
+
+    var galleryEntries by mutableStateOf<List<GalleryEntry>>(emptyList())
+        private set
+    var galleryFolder by mutableStateOf<String?>(null)
+        private set
+    private val galleryPrefs = app.getSharedPreferences("gallery-organization", android.content.Context.MODE_PRIVATE)
+    var favorites by mutableStateOf(galleryPrefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
+        private set
+    var artworkTags by mutableStateOf(readGalleryTags())
+        private set
+    var folderCovers by mutableStateOf(readFolderCovers())
+        private set
+
+    private fun readGalleryTags(): Map<String, Set<String>> = runCatching {
+        val json = org.json.JSONObject(galleryPrefs.getString("tags", "{}") ?: "{}")
+        json.keys().asSequence().associateWith { key ->
+            val values = json.getJSONArray(key)
+            (0 until values.length()).map { values.getString(it) }.toSet()
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun readFolderCovers(): Map<String, String> = runCatching {
+        val json = org.json.JSONObject(galleryPrefs.getString("covers", "{}") ?: "{}")
+        json.keys().asSequence().associateWith { key -> json.getString(key) }
+    }.getOrDefault(emptyMap())
+
+    fun addArtworkTags(dirs: Collection<String>, raw: String) {
+        val tags = raw.split(',').map { it.trim().take(48) }.filter { it.isNotEmpty() }.toSet()
+        val updated = artworkTags.toMutableMap()
+        for (dir in dirs) {
+            val key = File(dir).name
+            updated[key] = (updated[key].orEmpty() + tags).take(32).toSet()
+        }
+        saveArtworkTags(updated)
+    }
+
+    fun clearArtworkTags(dirs: Collection<String>) {
+        saveArtworkTags(artworkTags - dirs.map { File(it).name }.toSet())
+    }
+
+    private fun saveArtworkTags(updated: Map<String, Set<String>>) {
+        artworkTags = updated
+        val json = org.json.JSONObject()
+        for ((id, tags) in updated) json.put(id, org.json.JSONArray(tags.toList()))
+        galleryPrefs.edit().putString("tags", json.toString()).apply()
+    }
+
+    fun setFolderCover(folder: String, artwork: String) {
+        val stack = galleryEntries.filterIsInstance<GalleryEntry.Stack>().firstOrNull { it.dir == folder } ?: return
+        if (stack.artworks.none { it.dir == artwork }) return
+        folderCovers = folderCovers + (File(folder).name to File(artwork).name)
+        val json = org.json.JSONObject(folderCovers)
+        galleryPrefs.edit().putString("covers", json.toString()).apply()
+    }
+
+    private val vault = VaultArchiveStore(File(app.noBackupFilesDir, "private-vault"))
+    var showingVault by mutableStateOf(false)
+        private set
+
+    fun showVault(show: Boolean) {
+        showingVault = show
+        galleryFolder = null
+    }
+
+    internal fun readVault(result: (Result<List<PrivateArtwork>>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { vault.list() } }
+            busy = false
+            result(loaded)
+        }
+    }
+
+    internal fun lockPrivate(dirs: Collection<String>, result: (String) -> Unit) {
+        if (busy || session != null) return
+        val chosen = items.filter { it.dir in dirs }
+        if (chosen.isEmpty()) return
+        busy = true
+        viewModelScope.launch {
+            val moved = mutableListOf<String>()
+            var warning: String? = null
+            withContext(Dispatchers.IO) {
+                for (item in chosen) {
+                    try {
+                        val outcome = vault.lock(item, File(store.root()))
+                        moved += item.dir
+                        if (outcome.cleanupPending) warning = "Vault cleanup is incomplete. Retry cleanup in Private Vault."
+                    } catch (e: Exception) {
+                        warning = e.message ?: "An artwork could not be locked."
+                        break
+                    }
+                }
+            }
+            val keys = moved.map { File(it).name }.toSet()
+            favorites = favorites - keys
+            galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+            saveArtworkTags(artworkTags - keys)
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
+            result(warning ?: "Moved ${moved.size} artwork(s) to Private Vault.")
+        }
+    }
+
+    internal fun restorePrivate(id: String, result: (Result<List<PrivateArtwork>>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                runCatching {
+                    check(!vault.cleanupPending()) { "Retry vault cleanup before restoring." }
+                    vault.restore(id, File(store.root()))
+                    vault.list()
+                }
+            }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
+            result(restored)
+        }
+    }
+
+    internal fun retryVaultCleanup(result: (Result<Boolean>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val cleaned = withContext(Dispatchers.IO) { runCatching { vault.retryCleanup() } }
+            busy = false
+            result(cleaned)
+        }
+    }
+
+    internal fun vaultCleanupPending(): Boolean = vault.cleanupPending()
+
+    private val trashStore = ArtworkStore.open(File(app.filesDir, "gallery-trash").path)
+    var trashItems by mutableStateOf<List<GalleryItem>>(emptyList())
+        private set
+    var showingTrash by mutableStateOf(false)
+        private set
+
+    fun showTrash(show: Boolean) {
+        showingTrash = show
+        galleryFolder = null
+        if (show) viewModelScope.launch {
+            trashItems = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+        }
+    }
+
+    // Stable directory identifiers survive native stack moves; trash is outside the public gallery.
+    fun restoreTrash(dirs: Collection<String>) = changeTrash(dirs, permanently = false)
+
+    fun permanentlyDeleteTrash(dirs: Collection<String>) = changeTrash(dirs, permanently = true)
+
+    private fun changeTrash(dirs: Collection<String>, permanently: Boolean) {
+        val allowed = trashItems.map { it.dir }.toSet()
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                dirs.filter { it in allowed }.count { dir ->
+                    val source = File(dir)
+                    if (permanently) !source.deleteRecursively()
+                    else {
+                        val dest = File(store.root(), source.name)
+                        dest.exists() || !source.renameTo(dest)
+                    }
+                }
+            }
+            if (permanently) {
+                val remaining = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+                val deleted = dirs.filter { dir -> remaining.none { it.dir == dir } }.map { File(it).name }.toSet()
+                favorites = favorites - deleted
+                galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+                trashItems = remaining
+            } else trashItems = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            if (failed > 0) say("Some artworks", "could not be changed")
+        }
+    }
+
+    fun isFavorite(dir: String): Boolean = File(dir).name in favorites
+
+    fun toggleFavorites(dirs: Collection<String>) {
+        val keys = dirs.map { File(it).name }.toSet()
+        favorites = if (favorites.containsAll(keys)) favorites - keys else favorites + keys
+        galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+    }
+
+    fun openGalleryFolder(dir: String?) {
+        galleryFolder = dir
+    }
+
+    fun renameGalleryStack(dir: String, name: String) = gallery { store.renameStack(dir, name) }
+
+    fun moveGalleryArtworks(dirs: Collection<String>, into: String?) = gallery {
+        val target = into ?: store.root()
+        dirs.forEach { dir ->
+            val source = File(dir)
+            val destination = File(target, source.name)
+            if (source.parentFile?.path != target && !destination.exists()) store.moveEntry(dir, 0L, target)
+        }
+    }
+
+    private fun installGallery(entries: List<GalleryEntry>) {
+        galleryEntries = entries
+        items = galleryItems(entries)
+        if (galleryFolder != null && entries.none { it is GalleryEntry.Stack && it.dir == galleryFolder }) {
+            galleryFolder = null
+        }
+    }
 
     /** The open artwork's session, while [screen] is the canvas. */
     var session by mutableStateOf<CanvasSession?>(null)
@@ -141,7 +349,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         val bg = p.background.toInt()
         val rgb = listOf(((bg shr 16) and 255) / 255f, ((bg shr 8) and 255) / 255f, (bg and 255) / 255f)
         start(then = { timeLapse.setSettings(io.github.artcraftandroid.procraft.core.TimeLapseSettings(p.timeLapseResolution, p.timeLapseQuality, p.timeLapseHevc)) }) {
-            val dir = store.newFolder(null)
+            val dir = store.newFolder(galleryFolder)
             val s = CanvasSession.newCustom(presetWidth(p).coerceAtLeast(1u), presetHeight(p).coerceAtLeast(1u), p.dpi, rgb, !p.backgroundHidden, "Untitled Artwork")
             s.setNewProfile(p.profile)
             s to dir
@@ -180,12 +388,13 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // where imported colour profiles are kept
         io.github.artcraftandroid.procraft.core.setProfileFolder(File(app.filesDir, "icc").path)
+        viewModelScope.launch(Dispatchers.IO) { vault.clearInterruptedStaging() }
         refresh()
     }
 
     fun refresh() {
         viewModelScope.launch {
-            items = withContext(Dispatchers.IO) { galleryItems(store.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
         }
     }
 
@@ -932,13 +1141,13 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** Makes a new artwork the size of a [screenWidth] × [screenHeight] pixel screen and opens it. */
     fun newCanvas(screenWidth: Int, screenHeight: Int) = start {
         val (w, h) = screenCanvas(screenWidth, screenHeight)
-        val dir = store.newFolder(null)
+        val dir = store.newFolder(galleryFolder)
         CanvasSession(w.toUInt(), h.toUInt()) to dir
     }
 
     /** Makes a new artwork as [preset] says (size, resolution, colour profile) and opens it. */
     fun newCanvas(preset: CanvasPreset) = start {
-        val dir = store.newFolder(null)
+        val dir = store.newFolder(galleryFolder)
         val s = CanvasSession(presetWidth(preset), presetHeight(preset))
         s.setNewProfile(preset.profile)
         s.setDpi(preset.dpi)
@@ -952,7 +1161,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** Photo: a picture from the phone's photos made a new artwork, and opened. */
     fun importPhoto(uri: android.net.Uri) = start {
         val image = readPicture(getApplication<Application>(), uri) ?: error("the picture can't be read")
-        CanvasSession.fromImage(image, "Untitled Artwork") to store.newFolder(null)
+        CanvasSession.fromImage(image, "Untitled Artwork") to store.newFolder(galleryFolder)
     }
 
     /**
@@ -960,12 +1169,14 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
      * gallery's start; [said] hears how many couldn't be.
      */
     fun importFiles(uris: List<android.net.Uri>, said: (Int) -> Unit) {
+        if (busy) return
+        busy = true
         val context: Application = getApplication()
         viewModelScope.launch {
             val failed = withContext(Dispatchers.IO) {
                 uris.count { uri ->
                     val name = providedName(context, uri)
-                    val dir = store.newFolder(null)
+                    val dir = store.newFolder(galleryFolder)
                     val title = name?.substringBeforeLast('.')?.trim()?.ifBlank { null } ?: "Untitled Artwork"
                     val ok = when (importKind(name, context.contentResolver.getType(uri), readHead(context, uri))) {
                         ImportKind.Psd -> copyIn(context, uri)?.let { f -> try { importPsdFile(f, dir, title) } finally { f.delete() } } ?: false
@@ -983,7 +1194,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                     !ok
                 }
             }
-            items = withContext(Dispatchers.IO) { galleryItems(store.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
             if (failed > 0) said(failed)
         }
     }
@@ -1005,18 +1217,39 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The gallery's artworks [dirs] go (after the delete dialog), or are duplicated, or stacked together. */
-    fun deleteArtworks(dirs: Collection<String>) = gallery { dirs.forEach { store.delete(it) } }
+    /** Move complete project directories to a separate trash store instead of deleting them. */
+    fun deleteArtworks(dirs: Collection<String>) {
+        if (busy) return
+        busy = true
+        val allowed = items.map { it.dir }.toSet()
+        val chosen = dirs.filter { it in allowed }
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                chosen.count { dir ->
+                    val source = File(dir)
+                    val dest = File(trashStore.root(), source.name)
+                    dest.exists() || !source.renameTo(dest)
+                }
+            }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
+            if (failed > 0) say("Some artworks", "could not be moved to Recently Deleted")
+        }
+    }
 
     fun duplicateArtworks(dirs: Collection<String>) = gallery { dirs.forEach { store.duplicate(it) } }
 
     fun stackArtworks(dirs: Collection<String>) = gallery { if (dirs.size > 1) store.stack(dirs.toList()) }
 
     private fun gallery(change: () -> Unit) {
+        if (busy) return
+        busy = true
         viewModelScope.launch {
-            items = withContext(Dispatchers.IO) {
+            installGallery(withContext(Dispatchers.IO) {
                 runCatching(change).onFailure { Log.e(TAG, "changing the gallery", it) }
-                galleryItems(store.list(null))
-            }
+                store.list(null)
+            })
+            busy = false
         }
     }
 
@@ -1070,7 +1303,19 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             }
             return true
         }
-        val canvas = screen as? PocketScreen.Canvas ?: return false
+        val canvas = screen as? PocketScreen.Canvas ?: run {
+            if (showingVault) {
+                showVault(false)
+                return true
+            }
+            if (showingTrash) {
+                showTrash(false)
+                return true
+            }
+            if (galleryFolder == null) return false
+            galleryFolder = null
+            return true
+        }
         val s = session
         val waitFor = released
         screen = backFrom(canvas) ?: PocketScreen.Gallery
@@ -1092,6 +1337,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         timeLapse.close()
         replaying = false
         if (s != null) {
+            busy = true
             viewModelScope.launch {
                 withContext(Dispatchers.IO) {
                     runCatching { s.save(canvas.dir) }.onFailure { Log.e(TAG, "saving the artwork", it) }
@@ -1100,6 +1346,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 // the session goes once its window has (the canvas view leaves with the screen)
                 withTimeoutOrNull(RELEASE_WAIT_MS) { waitFor.await() }
                 s.close()
+                busy = false
                 refresh()
             }
         }
