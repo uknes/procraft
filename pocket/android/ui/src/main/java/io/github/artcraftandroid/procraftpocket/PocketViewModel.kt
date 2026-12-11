@@ -15,6 +15,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.artcraftandroid.procraft.core.AnimationSettings
 import io.github.artcraftandroid.procraft.core.ArtworkStore
+import io.github.artcraftandroid.procraft.core.GalleryEntry
 import io.github.artcraftandroid.procraft.core.animationNextDue
 import io.github.artcraftandroid.procraft.core.animationNextStep
 import io.github.artcraftandroid.procraft.core.CanvasPreset
@@ -67,6 +68,41 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
 
     var items by mutableStateOf<List<GalleryItem>>(emptyList())
         private set
+
+    var galleryEntries by mutableStateOf<List<GalleryEntry>>(emptyList())
+        private set
+    var galleryFolder by mutableStateOf<String?>(null)
+        private set
+    private val galleryPrefs = app.getSharedPreferences("gallery-organization", android.content.Context.MODE_PRIVATE)
+    var favorites by mutableStateOf(galleryPrefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
+        private set
+
+    fun isFavorite(dir: String): Boolean = File(dir).name in favorites
+
+    fun toggleFavorites(dirs: Collection<String>) {
+        val keys = dirs.map { File(it).name }.toSet()
+        favorites = if (favorites.containsAll(keys)) favorites - keys else favorites + keys
+        galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+    }
+
+    fun openGalleryFolder(dir: String?) {
+        galleryFolder = dir
+    }
+
+    fun renameGalleryStack(dir: String, name: String) = gallery { store.renameStack(dir, name) }
+
+    fun moveGalleryArtworks(dirs: Collection<String>, into: String?) = gallery {
+        val target = into ?: store.root()
+        dirs.forEach { store.moveEntry(it, 0L, target) }
+    }
+
+    private fun installGallery(entries: List<GalleryEntry>) {
+        galleryEntries = entries
+        items = galleryItems(entries)
+        if (galleryFolder != null && entries.none { it is GalleryEntry.Stack && it.dir == galleryFolder }) {
+            galleryFolder = null
+        }
+    }
 
     /** The open artwork's session, while [screen] is the canvas. */
     var session by mutableStateOf<CanvasSession?>(null)
@@ -141,7 +177,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         val bg = p.background.toInt()
         val rgb = listOf(((bg shr 16) and 255) / 255f, ((bg shr 8) and 255) / 255f, (bg and 255) / 255f)
         start(then = { timeLapse.setSettings(io.github.artcraftandroid.procraft.core.TimeLapseSettings(p.timeLapseResolution, p.timeLapseQuality, p.timeLapseHevc)) }) {
-            val dir = store.newFolder(null)
+            val dir = store.newFolder(galleryFolder)
             val s = CanvasSession.newCustom(presetWidth(p).coerceAtLeast(1u), presetHeight(p).coerceAtLeast(1u), p.dpi, rgb, !p.backgroundHidden, "Untitled Artwork")
             s.setNewProfile(p.profile)
             s to dir
@@ -185,7 +221,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch {
-            items = withContext(Dispatchers.IO) { galleryItems(store.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
         }
     }
 
@@ -932,13 +968,13 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** Makes a new artwork the size of a [screenWidth] × [screenHeight] pixel screen and opens it. */
     fun newCanvas(screenWidth: Int, screenHeight: Int) = start {
         val (w, h) = screenCanvas(screenWidth, screenHeight)
-        val dir = store.newFolder(null)
+        val dir = store.newFolder(galleryFolder)
         CanvasSession(w.toUInt(), h.toUInt()) to dir
     }
 
     /** Makes a new artwork as [preset] says (size, resolution, colour profile) and opens it. */
     fun newCanvas(preset: CanvasPreset) = start {
-        val dir = store.newFolder(null)
+        val dir = store.newFolder(galleryFolder)
         val s = CanvasSession(presetWidth(preset), presetHeight(preset))
         s.setNewProfile(preset.profile)
         s.setDpi(preset.dpi)
@@ -952,7 +988,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** Photo: a picture from the phone's photos made a new artwork, and opened. */
     fun importPhoto(uri: android.net.Uri) = start {
         val image = readPicture(getApplication<Application>(), uri) ?: error("the picture can't be read")
-        CanvasSession.fromImage(image, "Untitled Artwork") to store.newFolder(null)
+        CanvasSession.fromImage(image, "Untitled Artwork") to store.newFolder(galleryFolder)
     }
 
     /**
@@ -965,7 +1001,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             val failed = withContext(Dispatchers.IO) {
                 uris.count { uri ->
                     val name = providedName(context, uri)
-                    val dir = store.newFolder(null)
+                    val dir = store.newFolder(galleryFolder)
                     val title = name?.substringBeforeLast('.')?.trim()?.ifBlank { null } ?: "Untitled Artwork"
                     val ok = when (importKind(name, context.contentResolver.getType(uri), readHead(context, uri))) {
                         ImportKind.Psd -> copyIn(context, uri)?.let { f -> try { importPsdFile(f, dir, title) } finally { f.delete() } } ?: false
@@ -983,7 +1019,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                     !ok
                 }
             }
-            items = withContext(Dispatchers.IO) { galleryItems(store.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
             if (failed > 0) said(failed)
         }
     }
@@ -1005,7 +1041,11 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The gallery's artworks [dirs] go (after the delete dialog), or are duplicated, or stacked together. */
-    fun deleteArtworks(dirs: Collection<String>) = gallery { dirs.forEach { store.delete(it) } }
+    fun deleteArtworks(dirs: Collection<String>) {
+        favorites = favorites - dirs.map { File(it).name }.toSet()
+        galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+        gallery { dirs.forEach { store.delete(it) } }
+    }
 
     fun duplicateArtworks(dirs: Collection<String>) = gallery { dirs.forEach { store.duplicate(it) } }
 
@@ -1013,10 +1053,10 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun gallery(change: () -> Unit) {
         viewModelScope.launch {
-            items = withContext(Dispatchers.IO) {
+            installGallery(withContext(Dispatchers.IO) {
                 runCatching(change).onFailure { Log.e(TAG, "changing the gallery", it) }
-                galleryItems(store.list(null))
-            }
+                store.list(null)
+            })
         }
     }
 
@@ -1070,7 +1110,11 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             }
             return true
         }
-        val canvas = screen as? PocketScreen.Canvas ?: return false
+        val canvas = screen as? PocketScreen.Canvas ?: run {
+            if (galleryFolder == null) return false
+            galleryFolder = null
+            return true
+        }
         val s = session
         val waitFor = released
         screen = backFrom(canvas) ?: PocketScreen.Gallery
