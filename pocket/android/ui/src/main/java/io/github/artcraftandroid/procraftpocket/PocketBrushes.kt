@@ -6,6 +6,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,9 +47,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -136,6 +142,7 @@ private fun LibraryPage(vm: PocketViewModel, session: CanvasSession, rev: Int) {
     val sets = remember(rev) { session.brushLibrary() }
     val current = remember(rev) { session.currentBrush() }
     var shown by remember(rev) { mutableIntStateOf(current.set.toInt()) }
+    var query by remember(session) { mutableStateOf("") }
     SheetHeader(libraries.firstOrNull { it.current }?.name ?: "Brushes") {
         RoundButton(PcIcons.More, "More", size = 44.dp) {}
         RoundButton(PcIcons.Add, "Add", size = 44.dp) { session.newBrush(shown.toUInt()); vm.changed() }
@@ -144,7 +151,20 @@ private fun LibraryPage(vm: PocketViewModel, session: CanvasSession, rev: Int) {
         Modifier.padding(horizontal = PocketSize.LibraryInset).fillMaxWidth().height(PocketSize.SearchHeight).clip(RoundedCornerShape(12.dp)).background(c.field),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text("Search", Modifier.padding(start = 36.dp), color = c.secondaryText, fontSize = 17.sp)
+        BasicTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            singleLine = true,
+            textStyle = TextStyle(color = c.title, fontSize = 17.sp),
+            cursorBrush = SolidColor(c.accent),
+            decorationBox = { field ->
+                Box {
+                    if (query.isEmpty()) Text("Search this set", color = c.secondaryText, fontSize = 17.sp)
+                    field()
+                }
+            },
+        )
     }
     Spacer(Modifier.height(8.dp))
     // opened at the brush in use: its set and it in view, one row under the top
@@ -169,9 +189,18 @@ private fun LibraryPage(vm: PocketViewModel, session: CanvasSession, rev: Int) {
         // the brushes' column takes a wider phone's extra width, the sets' keeps its measured width
         val rowWidth = stretched(PocketSize.BrushRowWidth, LocalWidthExtra.current)
         val inUse = if (shown == current.set.toInt()) current.index.toInt() else 0
-        val brushesScroll = key(shown) { rememberScrollState(with(density) { libraryScroll(inUse, PocketSize.BrushPitch).roundToPx() }) }
-        Column(Modifier.width(rowWidth).verticalScroll(brushesScroll)) {
-            sets.getOrNull(shown)?.brushes?.forEach { b ->
+        val brushes = sets.getOrNull(shown)?.brushes.orEmpty().filter {
+            it.name.contains(query.trim(), ignoreCase = true)
+        }
+        // Only visible brush rows request a native preview; large imported sets no longer
+        // compose hundreds of bitmaps at once.
+        val brushesScroll = key(shown, query) {
+            rememberLazyListState(
+                initialFirstVisibleItemIndex = if (query.isBlank()) (inUse - 1).coerceAtLeast(0).coerceAtMost((brushes.size - 1).coerceAtLeast(0)) else 0,
+            )
+        }
+        LazyColumn(Modifier.width(rowWidth), state = brushesScroll) {
+            items(brushes, key = { "${it.set}:${it.index}" }) { b ->
                 val on = b.set == current.set && b.index == current.index
                 BrushRow(session, b.set, b.index, b.name, on, rowWidth) {
                     if (on) vm.open(Panel.Studio) else session.selectBrush(b.set, b.index)
