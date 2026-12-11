@@ -158,7 +158,7 @@ fun PocketGallery(vm: PocketViewModel) {
                 )
             } else {
                 listOf(
-                    PcIcons.CardStack to { if (folder == null && picked.size > 1) { vm.stackArtworks(picked); picked = emptySet() } else tell("Select two or more artworks in the gallery to create a stack.") },
+                    PcIcons.CardStack to { if (folder == null && picked.size > 1 && picked.all { dir -> vm.galleryEntries.any { it is GalleryEntry.Artwork && it.artwork.dir == dir } }) { vm.stackArtworks(picked); picked = emptySet() } else tell("Select two or more artworks in the gallery to create a stack.") },
                     PcIcons.Preview to { vm.items.filter { it.dir in picked }.takeIf { it.isNotEmpty() }?.let { previewing = it }; Unit },
                     PcIcons.ShareOut to {
                         val chosen = picked
