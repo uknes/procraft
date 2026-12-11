@@ -22,7 +22,9 @@ internal object VaultKeys {
 
     @Synchronized
     fun createForNewVault(): SecretKey {
-        require(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { "Secure vault requires Android 11 or newer" }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            throw UnsupportedOperationException("Secure vault requires Android 11 or newer")
+        }
         existing()?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(
