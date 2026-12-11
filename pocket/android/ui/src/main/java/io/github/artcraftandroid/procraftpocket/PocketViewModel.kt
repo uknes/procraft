@@ -388,6 +388,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // where imported colour profiles are kept
         io.github.artcraftandroid.procraft.core.setProfileFolder(File(app.filesDir, "icc").path)
+        viewModelScope.launch(Dispatchers.IO) { vault.clearInterruptedStaging() }
         refresh()
     }
 
@@ -1168,6 +1169,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
      * gallery's start; [said] hears how many couldn't be.
      */
     fun importFiles(uris: List<android.net.Uri>, said: (Int) -> Unit) {
+        if (busy) return
+        busy = true
         val context: Application = getApplication()
         viewModelScope.launch {
             val failed = withContext(Dispatchers.IO) {
@@ -1192,6 +1195,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
             if (failed > 0) said(failed)
         }
     }
@@ -1215,6 +1219,8 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     /** The gallery's artworks [dirs] go (after the delete dialog), or are duplicated, or stacked together. */
     /** Move complete project directories to a separate trash store instead of deleting them. */
     fun deleteArtworks(dirs: Collection<String>) {
+        if (busy) return
+        busy = true
         val allowed = items.map { it.dir }.toSet()
         val chosen = dirs.filter { it in allowed }
         viewModelScope.launch {
@@ -1226,6 +1232,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
             if (failed > 0) say("Some artworks", "could not be moved to Recently Deleted")
         }
     }
@@ -1235,11 +1242,14 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     fun stackArtworks(dirs: Collection<String>) = gallery { if (dirs.size > 1) store.stack(dirs.toList()) }
 
     private fun gallery(change: () -> Unit) {
+        if (busy) return
+        busy = true
         viewModelScope.launch {
             installGallery(withContext(Dispatchers.IO) {
                 runCatching(change).onFailure { Log.e(TAG, "changing the gallery", it) }
                 store.list(null)
             })
+            busy = false
         }
     }
 
@@ -1327,6 +1337,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         timeLapse.close()
         replaying = false
         if (s != null) {
+            busy = true
             viewModelScope.launch {
                 withContext(Dispatchers.IO) {
                     runCatching { s.save(canvas.dir) }.onFailure { Log.e(TAG, "saving the artwork", it) }
@@ -1335,6 +1346,7 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
                 // the session goes once its window has (the canvas view leaves with the screen)
                 withTimeoutOrNull(RELEASE_WAIT_MS) { waitFor.await() }
                 s.close()
+                busy = false
                 refresh()
             }
         }
