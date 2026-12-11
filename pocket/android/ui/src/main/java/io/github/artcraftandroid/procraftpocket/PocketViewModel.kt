@@ -93,7 +93,11 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
 
     fun moveGalleryArtworks(dirs: Collection<String>, into: String?) = gallery {
         val target = into ?: store.root()
-        dirs.forEach { store.moveEntry(it, 0L, target) }
+        dirs.forEach { dir ->
+            val source = File(dir)
+            val destination = File(target, source.name)
+            if (source.parentFile?.path != target && !destination.exists()) store.moveEntry(dir, 0L, target)
+        }
     }
 
     private fun installGallery(entries: List<GalleryEntry>) {
