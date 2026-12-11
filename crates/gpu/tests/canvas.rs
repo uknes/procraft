@@ -7640,6 +7640,34 @@ fn a_texture_rule_takes_a_dab_s_paint_by_its_strength() {
 }
 
 #[test]
+fn a_linear_dodge_grain_cannot_paint_outside_a_round_stamp() {
+    let Some(gpu) = gpu() else { return };
+    let _check = NoErrors(&gpu);
+    let mut doc = Document::new(64, 64);
+    let mut canvas = Canvas::new(&gpu, &doc).unwrap();
+    for rule in [38, 54] {
+        let mut s = style(StrokeTool::Paint, 1.0);
+        canvas.use_full_grain(&gpu, &mut s, 0x92f3 + u64::from(rule), 64, &vec![128_u8; 64 * 64]);
+        s.grain_mode = procraft_engine::brush::GrainMode::Moving;
+        s.grain_scale = 64.0;
+        s.grain_depth = 1.0;
+        s.grain_blend = rule;
+        let layer = doc.add_layer();
+        canvas.render(&gpu, &mut doc, None);
+        canvas.begin_stroke(layer, s);
+        let stamp = Stamp::round(Vec2::new(32.0, 32.0), 20.0, 1.0);
+        canvas.add_stamps(&[Stamp { grain_offset: stamp.center, ..stamp }]);
+        canvas.end_stroke();
+        canvas.render(&gpu, &mut doc, None);
+        let pixels = canvas.read_layer(&gpu, layer).unwrap();
+        assert!(pixel(&pixels, 64, 32, 32)[3] > 0, "rule {rule}");
+        for (x, y) in [(15, 15), (49, 15), (15, 49), (49, 49)] {
+            assert_eq!(pixel(&pixels, 64, x, y)[3], 0, "rule {rule}, corner {x},{y}");
+        }
+    }
+}
+
+#[test]
 fn a_paper_takes_paint_in_its_hollows_shows_in_the_background_and_changes_nothing_when_none() {
     let Some(gpu) = gpu() else { return };
     let _check = NoErrors(&gpu);
