@@ -76,6 +76,53 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     private val galleryPrefs = app.getSharedPreferences("gallery-organization", android.content.Context.MODE_PRIVATE)
     var favorites by mutableStateOf(galleryPrefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
         private set
+    var artworkTags by mutableStateOf(readGalleryTags())
+        private set
+    var folderCovers by mutableStateOf(readFolderCovers())
+        private set
+
+    private fun readGalleryTags(): Map<String, Set<String>> = runCatching {
+        val json = org.json.JSONObject(galleryPrefs.getString("tags", "{}") ?: "{}")
+        json.keys().asSequence().associateWith { key ->
+            val values = json.getJSONArray(key)
+            (0 until values.length()).map { values.getString(it) }.toSet()
+        }
+    }.getOrDefault(emptyMap())
+
+    private fun readFolderCovers(): Map<String, String> = runCatching {
+        val json = org.json.JSONObject(galleryPrefs.getString("covers", "{}") ?: "{}")
+        json.keys().asSequence().associateWith { key -> json.getString(key) }
+    }.getOrDefault(emptyMap())
+
+    fun addArtworkTags(dirs: Collection<String>, raw: String) {
+        val tags = raw.split(',').map { it.trim().take(48) }.filter { it.isNotEmpty() }.toSet()
+        val updated = artworkTags.toMutableMap()
+        for (dir in dirs) {
+            val key = File(dir).name
+            updated[key] = (updated[key].orEmpty() + tags).take(32).toSet()
+        }
+        saveArtworkTags(updated)
+    }
+
+    fun clearArtworkTags(dirs: Collection<String>) {
+        saveArtworkTags(artworkTags - dirs.map { File(it).name }.toSet())
+    }
+
+    private fun saveArtworkTags(updated: Map<String, Set<String>>) {
+        artworkTags = updated
+        val json = org.json.JSONObject()
+        for ((id, tags) in updated) json.put(id, org.json.JSONArray(tags.toList()))
+        galleryPrefs.edit().putString("tags", json.toString()).apply()
+    }
+
+    fun setFolderCover(folder: String, artwork: String) {
+        val stack = galleryEntries.filterIsInstance<GalleryEntry.Stack>().firstOrNull { it.dir == folder } ?: return
+        if (stack.artworks.none { it.dir == artwork }) return
+        folderCovers = folderCovers + (File(folder).name to File(artwork).name)
+        val json = org.json.JSONObject(folderCovers)
+        galleryPrefs.edit().putString("covers", json.toString()).apply()
+    }
+
     private val trashStore = ArtworkStore.open(File(app.filesDir, "gallery-trash").path)
     var trashItems by mutableStateOf<List<GalleryItem>>(emptyList())
         private set
