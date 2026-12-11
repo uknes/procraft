@@ -39,7 +39,7 @@ internal class VaultArchiveStore(private val root: File) {
     fun hasArchives(): Boolean = entries.listFiles().orEmpty().any { it.isDirectory && validId(it.name) }
 
     private fun key(create: Boolean): SecretKey = VaultKeys.existing()
-        ?: if (create && !hasArchives()) VaultKeys.createForNewVault() else error("Vault key is unavailable. Do not reset it.")
+        ?: if (create && !hasArchives() && !cleanupPending()) VaultKeys.createForNewVault() else error("Vault key is unavailable. Do not reset it.")
 
     private fun move(source: File, dest: File) {
         require(!dest.exists()) { "Destination already exists" }
@@ -66,9 +66,10 @@ internal class VaultArchiveStore(private val root: File) {
                 for (file in source.walkTopDown().onEnter { dir ->
                     require(!Files.isSymbolicLink(dir.toPath())) { "Unexpected link in project" }
                     true
-                }) {
+                }.onFail { _, error -> throw error }) {
                     if (file == source) continue
                     require(!Files.isSymbolicLink(file.toPath())) { "Unexpected link in project" }
+                    require(file.isFile || file.isDirectory) { "Unsupported project entry" }
                     val relative = file.relativeTo(source).invariantSeparatorsPath
                     zip.putNextEntry(ZipEntry(if (file.isDirectory) "$relative/" else relative))
                     if (file.isFile) file.inputStream().use { it.copyTo(zip) }
@@ -140,6 +141,15 @@ internal class VaultArchiveStore(private val root: File) {
 
     fun cleanupPending(): Boolean = pending.listFiles().orEmpty().isNotEmpty()
 
+    /** Leftovers from interrupted operations are never visible in the gallery. */
+    @Synchronized
+    fun clearInterruptedStaging() {
+        for (dir in staging.listFiles().orEmpty()) {
+            val id = dir.name.removeSuffix("-restore").removeSuffix("-encrypt")
+            if (validId(id)) dir.deleteRecursively()
+        }
+    }
+
     /** Explicit authenticated retry. Only remove old plaintext after verifying its encrypted backup. */
     @Synchronized
     fun retryCleanup(): Boolean {
@@ -157,6 +167,7 @@ internal class VaultArchiveStore(private val root: File) {
 
     @Synchronized
     fun restore(id: String, galleryRoot: File) {
+        check(!cleanupPending()) { "Resolve pending plaintext cleanup before restoring." }
         val dir = entry(id)
         val key = key(create = false)
         staging.mkdirs()
