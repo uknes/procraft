@@ -73,6 +73,10 @@ import kotlinx.coroutines.withContext
 /** The gallery: the wordmark, the artworks two across (three turned), and the toolbar at the bottom right. */
 @Composable
 fun PocketGallery(vm: PocketViewModel) {
+    if (vm.showingTrash) {
+        RecentlyDeletedGallery(vm)
+        return
+    }
     val c = LocalPocketColors.current
     val metrics = LocalContext.current.resources.displayMetrics
     var selecting by remember { mutableStateOf(false) }
@@ -121,6 +125,7 @@ fun PocketGallery(vm: PocketViewModel) {
             Row(Modifier.fillMaxWidth().padding(horizontal = grid.left, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!selecting) {
                     for (option in GalleryFilter.entries) GalleryChip(option.label, filter == option) { filter = option }
+                    if (folder == null) GalleryChip("Recently deleted", false) { vm.showTrash(true) }
                 } else {
                     GalleryChip("Favorite", picked.isNotEmpty() && picked.all { vm.isFavorite(it) }) { if (picked.isNotEmpty()) vm.toggleFavorites(picked) }
                     GalleryChip("Move to…", false) { if (picked.isNotEmpty()) moving = true }
@@ -174,7 +179,7 @@ fun PocketGallery(vm: PocketViewModel) {
                     PcIcons.Trash to {
                         val chosen = picked
                         if (chosen.isNotEmpty()) {
-                            vm.alert = AlertShown(if (chosen.size == 1) "Delete this artwork?" else "Delete these artworks?", "You can't undo this.", "Delete") {
+                            vm.alert = AlertShown(if (chosen.size == 1) "Move artwork to Recently Deleted?" else "Move artworks to Recently Deleted?", "You can restore them from Recently Deleted.", "Move") {
                                 vm.deleteArtworks(chosen)
                                 picked = emptySet()
                             }
@@ -263,6 +268,48 @@ private fun GalleryStackCell(stack: GalleryEntry.Stack, grid: GalleryGrid, onOpe
             Text(stack.name, Modifier.clickable(onClick = onOpen), color = c.galleryName, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${stack.artworks.size} artworks · Rename", Modifier.clickable(onClick = onRename), color = c.gallerySize, fontSize = 10.5.sp, maxLines = 1)
         }
+    }
+}
+
+@Composable
+private fun RecentlyDeletedGallery(vm: PocketViewModel) {
+    val c = LocalPocketColors.current
+    var picked by remember { mutableStateOf(emptySet<String>()) }
+    BoxWithConstraints(Modifier.fillMaxSize().background(c.gallery)) {
+        val insets = WindowInsets.safeDrawing.asPaddingValues()
+        val landscape = maxWidth > maxHeight
+        val grid = galleryGrid(maxWidth, landscape, insets.calculateLeftPadding(androidx.compose.ui.unit.LayoutDirection.Ltr))
+        Column(Modifier.fillMaxSize().padding(top = insets.calculateTopPadding())) {
+            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("‹ Gallery", Modifier.clickable { vm.showTrash(false) }, color = c.accent, fontSize = 15.sp)
+                Spacer(Modifier.width(16.dp))
+                Text("Recently Deleted", color = c.galleryTitle, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GalleryChip("Restore", false) { if (picked.isNotEmpty()) { vm.restoreTrash(picked); picked = emptySet() } }
+                GalleryChip("Delete permanently", false) {
+                    val chosen = picked
+                    if (chosen.isNotEmpty()) vm.alert = AlertShown("Permanently delete selected artwork?", "This cannot be undone.", "Delete") {
+                        vm.permanentlyDeleteTrash(chosen)
+                        picked = emptySet()
+                    }
+                }
+            }
+            if (vm.trashItems.isEmpty()) Text("No deleted artwork", Modifier.padding(16.dp), color = c.gallerySize)
+            LazyVerticalGrid(
+                GridCells.Fixed(grid.columns), Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = grid.left, end = grid.left, top = 8.dp, bottom = insets.calculateBottomPadding() + 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
+                verticalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
+            ) {
+                items(vm.trashItems, key = { it.dir }) { item ->
+                    GalleryCell(item, grid, true, item.dir in picked, false) {
+                        picked = if (item.dir in picked) picked - item.dir else picked + item.dir
+                    }
+                }
+            }
+        }
+        vm.alert?.let { AlertLayer(it) { vm.alert = null } }
     }
 }
 
