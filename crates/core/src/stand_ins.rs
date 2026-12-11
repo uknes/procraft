@@ -64,6 +64,17 @@ pub(crate) fn drawn_shape(s: &StandIn) -> (Option<u32>, Option<Source>, Option<f
         Pick::Ours(None) => return (None, None, None),
         Pick::Ours(Some(i)) => i,
     };
+    // An unknown stock shape has no pixels or measurements to reconstruct its outline.
+    // The grainy-square stand-in is only useful when both axes and its tones are known;
+    // without them it prints a textured rectangle on every dab. Keep explicit square
+    // tips (a different shape ID) and measured stock shapes unchanged.
+    if i == shape::STOCK_GRAINY_SQUARE
+        && (textures::stock_shape_rows_of(key, inverted).is_none()
+            || textures::stock_shape_cols_of(key, inverted).is_none()
+            || textures::stock_shape_tones_of(key, inverted).is_none())
+    {
+        return (Some(shape::STOCK_GRAINY_DISC), None, None);
+    }
     // our shape with the stock one's own lights and darks and its rows' share of the ink, where
     // they were measured: all of the stock one as its brush shows it (inverted, for one that
     // inverts it: most stock tips are drawn dark on white), our shape as it is
@@ -545,5 +556,29 @@ mod tests {
             }
         }
         std::fs::write(format!("{dir}/stand_ins.tsv"), rows).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod unknown_shape_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_stock_shape_does_not_stamp_a_textured_square() {
+        let key = textures::stock_key("regression-unknown-external-tip-92f3.png");
+        for inverted in [false, true] {
+            let stand_in = StandIn { pick: Pick::Ours(Some(shape::STOCK_GRAINY_SQUARE)), key, inverted };
+            assert_eq!(drawn_shape(&stand_in).0, Some(shape::STOCK_GRAINY_DISC));
+        }
+    }
+
+    #[test]
+    fn intentional_square_tip_is_preserved() {
+        let stand_in = StandIn {
+            pick: Pick::Ours(Some(shape::SQUARE)),
+            key: textures::stock_key("regression-explicit-square-92f3.png"),
+            inverted: false,
+        };
+        assert_eq!(drawn_shape(&stand_in).0, Some(shape::SQUARE));
     }
 }
