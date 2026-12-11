@@ -123,6 +123,84 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
         galleryPrefs.edit().putString("covers", json.toString()).apply()
     }
 
+    private val vault = VaultArchiveStore(File(app.noBackupFilesDir, "private-vault"))
+    var showingVault by mutableStateOf(false)
+        private set
+
+    fun showVault(show: Boolean) {
+        showingVault = show
+        galleryFolder = null
+    }
+
+    internal fun readVault(result: (Result<List<PrivateArtwork>>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { runCatching { vault.list() } }
+            busy = false
+            result(loaded)
+        }
+    }
+
+    internal fun lockPrivate(dirs: Collection<String>, result: (String) -> Unit) {
+        if (busy || session != null) return
+        val chosen = items.filter { it.dir in dirs }
+        if (chosen.isEmpty()) return
+        busy = true
+        viewModelScope.launch {
+            val moved = mutableListOf<String>()
+            var warning: String? = null
+            withContext(Dispatchers.IO) {
+                for (item in chosen) {
+                    try {
+                        val outcome = vault.lock(item, File(store.root()))
+                        moved += item.dir
+                        if (outcome.cleanupPending) warning = "Vault cleanup is incomplete. Retry cleanup in Private Vault."
+                    } catch (e: Exception) {
+                        warning = e.message ?: "An artwork could not be locked."
+                        break
+                    }
+                }
+            }
+            val keys = moved.map { File(it).name }.toSet()
+            favorites = favorites - keys
+            galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+            saveArtworkTags(artworkTags - keys)
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
+            result(warning ?: "Moved ${moved.size} artwork(s) to Private Vault.")
+        }
+    }
+
+    internal fun restorePrivate(id: String, result: (Result<List<PrivateArtwork>>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val restored = withContext(Dispatchers.IO) {
+                runCatching {
+                    check(!vault.cleanupPending()) { "Retry vault cleanup before restoring." }
+                    vault.restore(id, File(store.root()))
+                    vault.list()
+                }
+            }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            busy = false
+            result(restored)
+        }
+    }
+
+    internal fun retryVaultCleanup(result: (Result<Boolean>) -> Unit) {
+        if (busy) return
+        busy = true
+        viewModelScope.launch {
+            val cleaned = withContext(Dispatchers.IO) { runCatching { vault.retryCleanup() } }
+            busy = false
+            result(cleaned)
+        }
+    }
+
+    internal fun vaultCleanupPending(): Boolean = vault.cleanupPending()
+
     private val trashStore = ArtworkStore.open(File(app.filesDir, "gallery-trash").path)
     var trashItems by mutableStateOf<List<GalleryItem>>(emptyList())
         private set
@@ -1216,6 +1294,10 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         val canvas = screen as? PocketScreen.Canvas ?: run {
+            if (showingVault) {
+                showVault(false)
+                return true
+            }
             if (showingTrash) {
                 showTrash(false)
                 return true
