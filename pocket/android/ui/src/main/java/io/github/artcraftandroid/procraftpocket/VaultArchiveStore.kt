@@ -5,6 +5,8 @@ import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.nio.file.Files
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.FutureTask
@@ -47,6 +49,11 @@ internal class VaultArchiveStore(
     private fun move(source: File, dest: File) {
         require(!dest.exists()) { "Destination already exists" }
         Files.move(source.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** Persist directory entries before deleting the source of a move. Fail closed on I/O errors. */
+    private fun syncDirectory(dir: File) {
+        FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
     }
 
     private fun writeEncrypted(file: File, bytes: ByteArray, key: SecretKey) {
@@ -115,7 +122,10 @@ internal class VaultArchiveStore(
             writeEncrypted(File(draft, "name.pcv"), item.name.toByteArray(Charsets.UTF_8), key)
             verify(project, key)
             verify(File(draft, "name.pcv"), key)
+            syncDirectory(draft)
             move(draft, published)
+            syncDirectory(entries)
+            syncDirectory(root)
             val old = File(pending, id)
             try {
                 move(source, old)
@@ -123,7 +133,13 @@ internal class VaultArchiveStore(
                 // The original is still present. The encrypted backup may safely be kept.
                 throw IllegalStateException("Encrypted backup created, but the public artwork could not be moved.", failure)
             }
-            return VaultMoveResult(!old.deleteRecursively())
+            // If durability of the move cannot be confirmed, keep the recoverable plaintext
+            // quarantined and report cleanup needed instead of deleting it.
+            val durable = runCatching {
+                syncDirectory(pending)
+                source.parentFile?.let(::syncDirectory)
+            }.isSuccess
+            return VaultMoveResult(!durable || !old.deleteRecursively())
         } finally {
             if (draft.exists()) draft.deleteRecursively()
         }
@@ -183,9 +199,11 @@ internal class VaultArchiveStore(
             }
             val project = File(work, "project").apply { check(mkdir()) }
             extract(zip, project)
+            project.walkBottomUp().filter { it.isDirectory }.forEach(::syncDirectory)
             // Use a fresh opaque project directory to avoid replacing a public artwork.
             galleryRoot.mkdirs()
             move(project, File(galleryRoot, UUID.randomUUID().toString()))
+            syncDirectory(galleryRoot)
             // The public project is now complete. Keep a redundant encrypted copy if removal fails.
             if (!dir.deleteRecursively()) error("Artwork restored; encrypted backup could not be removed.")
         } finally {
