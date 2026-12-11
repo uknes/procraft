@@ -76,6 +76,49 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     private val galleryPrefs = app.getSharedPreferences("gallery-organization", android.content.Context.MODE_PRIVATE)
     var favorites by mutableStateOf(galleryPrefs.getStringSet("favorites", emptySet()).orEmpty().toSet())
         private set
+    private val trashStore = ArtworkStore.open(File(app.filesDir, "gallery-trash").path)
+    var trashItems by mutableStateOf<List<GalleryItem>>(emptyList())
+        private set
+    var showingTrash by mutableStateOf(false)
+        private set
+
+    fun showTrash(show: Boolean) {
+        showingTrash = show
+        galleryFolder = null
+        if (show) viewModelScope.launch {
+            trashItems = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+        }
+    }
+
+    // Stable directory identifiers survive native stack moves; trash is outside the public gallery.
+    fun restoreTrash(dirs: Collection<String>) = changeTrash(dirs, permanently = false)
+
+    fun permanentlyDeleteTrash(dirs: Collection<String>) = changeTrash(dirs, permanently = true)
+
+    private fun changeTrash(dirs: Collection<String>, permanently: Boolean) {
+        val allowed = trashItems.map { it.dir }.toSet()
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                dirs.filter { it in allowed }.count { dir ->
+                    val source = File(dir)
+                    if (permanently) !source.deleteRecursively()
+                    else {
+                        val dest = File(store.root(), source.name)
+                        dest.exists() || !source.renameTo(dest)
+                    }
+                }
+            }
+            if (permanently) {
+                val remaining = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+                val deleted = dirs.filter { dir -> remaining.none { it.dir == dir } }.map { File(it).name }.toSet()
+                favorites = favorites - deleted
+                galleryPrefs.edit().putStringSet("favorites", favorites).apply()
+                trashItems = remaining
+            } else trashItems = withContext(Dispatchers.IO) { galleryItems(trashStore.list(null)) }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            if (failed > 0) say("Some artworks", "could not be changed")
+        }
+    }
 
     fun isFavorite(dir: String): Boolean = File(dir).name in favorites
 
@@ -1045,10 +1088,21 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The gallery's artworks [dirs] go (after the delete dialog), or are duplicated, or stacked together. */
+    /** Move complete project directories to a separate trash store instead of deleting them. */
     fun deleteArtworks(dirs: Collection<String>) {
-        favorites = favorites - dirs.map { File(it).name }.toSet()
-        galleryPrefs.edit().putStringSet("favorites", favorites).apply()
-        gallery { dirs.forEach { store.delete(it) } }
+        val allowed = items.map { it.dir }.toSet()
+        val chosen = dirs.filter { it in allowed }
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                chosen.count { dir ->
+                    val source = File(dir)
+                    val dest = File(trashStore.root(), source.name)
+                    dest.exists() || !source.renameTo(dest)
+                }
+            }
+            installGallery(withContext(Dispatchers.IO) { store.list(null) })
+            if (failed > 0) say("Some artworks", "could not be moved to Recently Deleted")
+        }
     }
 
     fun duplicateArtworks(dirs: Collection<String>) = gallery { dirs.forEach { store.duplicate(it) } }
@@ -1115,6 +1169,10 @@ class PocketViewModel(app: Application) : AndroidViewModel(app) {
             return true
         }
         val canvas = screen as? PocketScreen.Canvas ?: run {
+            if (showingTrash) {
+                showTrash(false)
+                return true
+            }
             if (galleryFolder == null) return false
             galleryFolder = null
             return true
