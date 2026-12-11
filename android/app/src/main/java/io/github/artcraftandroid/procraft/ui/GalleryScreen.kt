@@ -133,6 +133,8 @@ private const val SLOW_OPENING_MS = 500L
 @Composable
 fun GalleryScreen(vm: CanvasViewModel) {
     var newCanvas by remember { mutableStateOf(false) }
+    var browsingGallery by remember { mutableStateOf(false) }
+    var browsingTrash by remember { mutableStateOf(false) }
     // where each stack's cell is (window pixels), for its artworks to fly out of as it opens
     val stackCellAt = remember { mutableMapOf<String, androidx.compose.ui.geometry.Rect>() }
     var renaming by remember { mutableStateOf<Artwork?>(null) }
@@ -294,6 +296,16 @@ fun GalleryScreen(vm: CanvasViewModel) {
                     onImport = { importFile.launch(arrayOf("*/*")) },
                     onPhoto = { photo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                 )
+            }
+            if (!selecting) {
+                Row(Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp)) {
+                    Text("Browse artwork", color = Pc.Accent, fontSize = 14.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { browsingGallery = true }
+                            .padding(horizontal = 8.dp, vertical = 8.dp))
+                    Text("Recently deleted", color = Pc.Accent, fontSize = 14.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).clickable { browsingTrash = true }
+                            .padding(horizontal = 8.dp, vertical = 8.dp))
+                }
             }
             // into a stack the gallery goes at once and the stack's artworks fly out of its cell to
             // their places; back out, they fly back into it as the gallery grows back into place
@@ -802,11 +814,14 @@ fun GalleryScreen(vm: CanvasViewModel) {
         RecoveryProgress(recovery, recovered)
     }
 
+    if (browsingGallery) GalleryBrowser(vm) { browsingGallery = false }
+    if (browsingTrash) RecentlyDeletedDialog(vm) { browsingTrash = false }
+
     // deleting what Select picked (a stack with its artworks), or one swiped to
     Alert(
         deletingSelected,
         title = { p -> p.deleteTitle },
-        message = { p -> p.deleteMessage },
+        message = { "Selected artworks and stacks will be moved to Recently Deleted." },
         action = "Delete",
         icon = PcIcons.Trash,
         onCancel = { deletingSelected = null },
@@ -819,7 +834,7 @@ fun GalleryScreen(vm: CanvasViewModel) {
     Alert(
         deletingStack,
         title = { st -> "Delete “${st.name}”?" },
-        message = { st -> "Its ${st.artworks.size} artworks go with it. This can't be undone." },
+        message = { st -> "Its ${st.artworks.size} artworks move with it to Recently Deleted." },
         action = "Delete",
         icon = PcIcons.Trash,
         onCancel = { deletingStack = null },
@@ -831,7 +846,7 @@ fun GalleryScreen(vm: CanvasViewModel) {
     Alert(
         deleting,
         title = { a -> "Delete “${a.name}”?" },
-        message = { "This can't be undone." },
+        message = { "You can restore this artwork from Recently Deleted." },
         action = "Delete",
         icon = PcIcons.Trash,
         onCancel = { deleting = null },

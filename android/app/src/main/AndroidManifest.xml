@@ -11,6 +11,7 @@
     <!-- Plugins' HTTP requests (docs/plugins/v2.md): only a plugin someone turned on, with
          Restricted mode off, makes one; the app itself goes online for nothing -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:allowBackup="false"

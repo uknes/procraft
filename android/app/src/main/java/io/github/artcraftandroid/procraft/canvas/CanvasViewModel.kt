@@ -276,6 +276,31 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     val store = ArtworkStore(File(app.filesDir, "artworks"))
+    internal val galleryTrash = io.github.artcraftandroid.procraft.gallery.GalleryTrash(store.root, File(app.filesDir, "gallery-trash"))
+    internal val trashStore = ArtworkStore(galleryTrash.root)
+    var galleryTrashBusy by mutableStateOf(false)
+        private set
+
+    private fun changeGalleryTrash(change: () -> Int) {
+        if (galleryTrashBusy || opening || session != null) return
+        galleryTrashBusy = true
+        viewModelScope.launch {
+            try {
+                val failed = withContext(Dispatchers.IO) { change() }
+                galleryVersion++
+                refreshGallery()
+                if (failed > 0) message = "Some artwork could not be moved or removed."
+            } finally {
+                galleryTrashBusy = false
+            }
+        }
+    }
+
+    internal fun restoreDeleted(entry: io.github.artcraftandroid.procraft.gallery.GalleryEntry) =
+        changeGalleryTrash { if (galleryTrash.restore(entry.dir)) 0 else 1 }
+
+    internal fun permanentlyDelete(entry: io.github.artcraftandroid.procraft.gallery.GalleryEntry) =
+        changeGalleryTrash { if (galleryTrash.remove(entry.dir)) 0 else 1 }
     var artworks by mutableStateOf<List<Artwork>>(emptyList())
         private set
 
@@ -2812,19 +2837,8 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** [entries] deleted, a stack with every artwork in it (Delete asks first). */
-    fun deleteEntries(entries: List<io.github.artcraftandroid.procraft.gallery.GalleryEntry>) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                for (e in entries) {
-                    when (e) {
-                        is Artwork -> store.delete(e)
-                        is io.github.artcraftandroid.procraft.gallery.Stack -> store.deleteStack(e)
-                    }
-                }
-            }
-            refreshGallery()
-        }
-    }
+    fun deleteEntries(entries: List<io.github.artcraftandroid.procraft.gallery.GalleryEntry>) =
+        changeGalleryTrash { entries.count { !galleryTrash.trash(it.dir) } }
 
     fun renameStack(s: io.github.artcraftandroid.procraft.gallery.Stack, name: String) {
         viewModelScope.launch {
@@ -4022,7 +4036,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun openArtwork(a: Artwork, anyway: Boolean = false, then: (() -> Unit)? = null) {
         // one artwork open at a time: a second session on it would leave the screen on the first
-        if (opening || session != null) return
+        if (opening || session != null || galleryTrashBusy) return
         opening = true
         val cell = thumbAt[a.dir.name]
         viewModelScope.launch {
@@ -4244,12 +4258,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun deleteArtwork(a: Artwork) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.delete(a) }
-            refreshGallery()
-        }
-    }
+    fun deleteArtwork(a: Artwork) = deleteEntries(listOf(a))
 
     fun duplicateArtwork(a: Artwork) {
         viewModelScope.launch {
@@ -4259,12 +4268,7 @@ class CanvasViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Stack [s] deleted, with every artwork in it. */
-    fun deleteStack(s: io.github.artcraftandroid.procraft.gallery.Stack) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.deleteStack(s) }
-            refreshGallery()
-        }
-    }
+    fun deleteStack(s: io.github.artcraftandroid.procraft.gallery.Stack) = deleteEntries(listOf(s))
 
     /** A copy of stack [s] right after it, each of its artworks copied. */
     fun duplicateStack(s: io.github.artcraftandroid.procraft.gallery.Stack) {
