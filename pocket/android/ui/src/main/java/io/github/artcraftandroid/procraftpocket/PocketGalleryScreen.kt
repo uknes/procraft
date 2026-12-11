@@ -89,12 +89,13 @@ fun PocketGallery(vm: PocketViewModel) {
     var filter by remember(vm.galleryFolder) { mutableStateOf(GalleryFilter.All) }
     var renaming by remember { mutableStateOf<GalleryEntry.Stack?>(null) }
     var moving by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
     val stacks = vm.galleryEntries.filterIsInstance<GalleryEntry.Stack>()
     val folder = stacks.firstOrNull { it.dir == vm.galleryFolder }
-    val localItems = if (folder != null) galleryItems(listOf(folder)) else if (query.isNotBlank() || filter != GalleryFilter.All) vm.items
+    val localItems = if (folder != null) galleryItems(listOf(folder)) else if (query.isNotBlank() || filter == GalleryFilter.Recent || filter == GalleryFilter.Favorites) vm.items
         else galleryItems(vm.galleryEntries.filterIsInstance<GalleryEntry.Artwork>())
-    val visible = filterGallery(localItems, query, filter, vm.favorites)
-    val visibleStacks = if (folder == null && filter == GalleryFilter.All) stacks.filter { it.name.contains(query.trim(), ignoreCase = true) } else emptyList()
+    val visible = filterGallery(localItems, query, filter, vm.favorites, vm.artworkTags)
+    val visibleStacks = if (folder == null && filter in listOf(GalleryFilter.All, GalleryFilter.Name, GalleryFilter.Size)) stacks.filter { it.name.contains(query.trim(), ignoreCase = true) } else emptyList()
     fun clearSelection() { selecting = false; picked = emptySet() }
     fun tell(what: String) = android.widget.Toast.makeText(context, what, android.widget.Toast.LENGTH_SHORT).show()
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> u?.let { vm.importPhoto(it) } }
@@ -129,6 +130,10 @@ fun PocketGallery(vm: PocketViewModel) {
                 } else {
                     GalleryChip("Favorite", picked.isNotEmpty() && picked.all { vm.isFavorite(it) }) { if (picked.isNotEmpty()) vm.toggleFavorites(picked) }
                     GalleryChip("Move to…", false) { if (picked.isNotEmpty()) moving = true }
+                    GalleryChip("Tags", false) { if (picked.isNotEmpty()) tagging = true }
+                    if (folder != null && picked.size == 1) GalleryChip("Set cover", false) {
+                        vm.setFolderCover(folder.dir, picked.first()); clearSelection()
+                    }
                 }
             }
             LazyVerticalGrid(
@@ -139,7 +144,7 @@ fun PocketGallery(vm: PocketViewModel) {
                 verticalArrangement = Arrangement.spacedBy(PocketSize.GalleryGap),
             ) {
                 items(visibleStacks, key = { it.dir }) { stack ->
-                    GalleryStackCell(stack, grid, onOpen = { vm.openGalleryFolder(stack.dir); clearSelection() }, onRename = { renaming = stack })
+                    GalleryStackCell(stack, grid, vm.folderCovers[java.io.File(stack.dir).name], onOpen = { vm.openGalleryFolder(stack.dir); clearSelection() }, onRename = { renaming = stack })
                 }
                 items(visible, key = { it.dir }) { item ->
                     GalleryCell(item, grid, selecting, item.dir in picked, vm.isFavorite(item.dir)) {
@@ -224,6 +229,24 @@ fun PocketGallery(vm: PocketViewModel) {
                 dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel", color = c.gallerySize) } },
             )
         }
+        if (tagging) {
+            var tags by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { tagging = false },
+                containerColor = c.gallery,
+                title = { Text("Artwork tags", color = c.galleryTitle) },
+                text = {
+                    Column {
+                        Text("Add comma-separated tags. Search matches artwork names and tags.", color = c.gallerySize, fontSize = 13.sp)
+                        BasicTextField(tags, { tags = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), singleLine = true,
+                            textStyle = TextStyle(color = c.galleryTitle, fontSize = 16.sp), cursorBrush = SolidColor(c.accent))
+                        Text("Clear existing tags", Modifier.clickable { vm.clearArtworkTags(picked); tagging = false }.padding(vertical = 8.dp), color = c.accent)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { vm.addArtworkTags(picked, tags); tagging = false }, enabled = tags.isNotBlank()) { Text("Add tags", color = c.accent) } },
+                dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel", color = c.gallerySize) } },
+            )
+        }
         if (moving) AlertDialog(
             onDismissRequest = { moving = false },
             containerColor = c.gallery,
@@ -256,12 +279,19 @@ private fun GalleryChip(label: String, selected: Boolean, onTap: () -> Unit) {
 }
 
 @Composable
-private fun GalleryStackCell(stack: GalleryEntry.Stack, grid: GalleryGrid, onOpen: () -> Unit, onRename: () -> Unit) {
+private fun GalleryStackCell(stack: GalleryEntry.Stack, grid: GalleryGrid, coverId: String?, onOpen: () -> Unit, onRename: () -> Unit) {
     val c = LocalPocketColors.current
     Box(Modifier.size(grid.cell)) {
         Box(Modifier.fillMaxWidth().height(grid.nameTop - 12.dp).clickable(onClick = onOpen), contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.padding(bottom = 10.dp).size(grid.thumbBox).clip(RoundedCornerShape(12.dp)).background(c.glass), contentAlignment = Alignment.Center) {
-                Icon(PcIcons.CardStack, "Open stack", Modifier.size(48.dp), tint = c.glyph)
+                val artwork = stack.artworks.firstOrNull { java.io.File(it.dir).name == coverId } ?: stack.artworks.firstOrNull()
+                if (artwork != null) {
+                    val cover = GalleryItem(artwork.dir, artwork.name, artwork.width.toInt(), artwork.height.toInt(), artwork.modifiedMs)
+                    Thumbnail(cover)
+                    Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(28.dp).clip(CircleShape).background(c.glass), contentAlignment = Alignment.Center) {
+                        Icon(PcIcons.CardStack, "Open stack", Modifier.size(18.dp), tint = c.glyph)
+                    }
+                } else Icon(PcIcons.CardStack, "Open stack", Modifier.size(48.dp), tint = c.glyph)
             }
         }
         Column(Modifier.fillMaxWidth().offset(y = grid.nameTop - 3.dp), horizontalAlignment = Alignment.CenterHorizontally) {
