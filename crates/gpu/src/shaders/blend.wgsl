@@ -198,11 +198,13 @@ fn blend_amount(a: f32, b: f32, mode: u32) -> f32 {
 // coverage (a stamp's own grain is so; a stroke's laid over it all holds it back with
 // `rise_held`), but none stays none, so a mode that lifts nothing doesn't fill a stamp's square.
 fn grain_combine(a: f32, g: f32, depth: f32, mode: u32) -> f32 {
-    if (mode >= TEXTURE_RULES) {
-        return texture_rule(a, g, depth, mode);
-    }
+    // Texture rules can raise coverage, but a grain must never create paint outside the tip.
+    // In particular linear dodge would otherwise fill the transparent corners of the stamp quad.
     if (a <= 0.0) {
         return 0.0;
+    }
+    if (mode >= TEXTURE_RULES) {
+        return texture_rule(a, g, depth, mode);
     }
     let h = 12.0 * a * depth;
     var r = 0.0;
