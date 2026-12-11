@@ -73,6 +73,10 @@ import kotlinx.coroutines.withContext
 /** The gallery: the wordmark, the artworks two across (three turned), and the toolbar at the bottom right. */
 @Composable
 fun PocketGallery(vm: PocketViewModel) {
+    if (vm.showingVault) {
+        PrivateVaultGallery(vm)
+        return
+    }
     if (vm.showingTrash) {
         RecentlyDeletedGallery(vm)
         return
@@ -126,11 +130,27 @@ fun PocketGallery(vm: PocketViewModel) {
             Row(Modifier.fillMaxWidth().padding(horizontal = grid.left, vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!selecting) {
                     for (option in GalleryFilter.entries) GalleryChip(option.label, filter == option) { filter = option }
-                    if (folder == null) GalleryChip("Recently deleted", false) { vm.showTrash(true) }
+                    if (folder == null) {
+                        GalleryChip("Private vault", false) { if (!vm.busy) vm.showVault(true) }
+                        GalleryChip("Recently deleted", false) { if (!vm.busy) vm.showTrash(true) }
+                    }
                 } else {
                     GalleryChip("Favorite", picked.isNotEmpty() && picked.all { vm.isFavorite(it) }) { if (picked.isNotEmpty()) vm.toggleFavorites(picked) }
                     GalleryChip("Move to…", false) { if (picked.isNotEmpty()) moving = true }
                     GalleryChip("Tags", false) { if (picked.isNotEmpty()) tagging = true }
+                    GalleryChip("Make private", false) {
+                        val chosen = picked
+                        if (chosen.isNotEmpty() && !vm.busy) vm.alert = AlertShown(
+                            "Move to Private Vault?",
+                            "Selected artworks will be encrypted. To edit them again, authenticate and restore them to the gallery. Keep a separate backup.",
+                            "Continue", danger = false,
+                        ) {
+                            VaultAuthentication.request(context, "Protect selected artwork") { ok, error ->
+                                if (ok) vm.lockPrivate(chosen) { message -> tell(message); clearSelection() }
+                                else if (error != null) tell(error)
+                            }
+                        }
+                    }
                     if (folder != null && picked.size == 1) GalleryChip("Set cover", false) {
                         vm.setFolderCover(folder.dir, picked.first()); clearSelection()
                     }
@@ -198,14 +218,14 @@ fun PocketGallery(vm: PocketViewModel) {
             ) {
                 for ((i, tool) in tools.withIndex()) {
                     val (icon, act) = tool
-                    Box(Modifier.size(PocketSize.GalleryToolbarPitch, 45.dp).anchored(toolAt[i], density).clickable(onClick = act), contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(PocketSize.GalleryToolbarPitch, 45.dp).anchored(toolAt[i], density).clickable(enabled = !vm.busy, onClick = act), contentAlignment = Alignment.Center) {
                         Icon(icon, null, Modifier.size(30.dp), tint = c.glyph)
                     }
                 }
             }
             Box(
                 Modifier.size(PocketSize.GalleryNewButton).shadow(6.dp, CircleShape).clip(CircleShape).background(if (selecting) c.accent else c.glass)
-                    .clickable {
+                    .clickable(enabled = !vm.busy) {
                         if (selecting) {
                             selecting = false
                             picked = emptySet()
