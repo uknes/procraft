@@ -21,7 +21,10 @@ internal data class VaultMoveResult(val cleanupPending: Boolean)
  * deletes the only verified copy of a project. A crash can leave a redundant copy rather
  * than lose an artwork. Private editing is intentionally not supported by this archive layer.
  */
-internal class VaultArchiveStore(private val root: File) {
+internal class VaultArchiveStore(
+    private val root: File,
+    private val testKeyProvider: (() -> SecretKey)? = null,
+) {
     private val entries = File(root, "entries")
     private val pending = File(root, "pending-cleanup")
     private val staging = File(root, "staging")
@@ -38,7 +41,7 @@ internal class VaultArchiveStore(private val root: File) {
 
     fun hasArchives(): Boolean = entries.listFiles().orEmpty().any { it.isDirectory && validId(it.name) }
 
-    private fun key(create: Boolean): SecretKey = VaultKeys.existing()
+    private fun key(create: Boolean): SecretKey = testKeyProvider?.invoke() ?: VaultKeys.existing()
         ?: if (create && !hasArchives() && !cleanupPending()) VaultKeys.createForNewVault() else error("Vault key is unavailable. Do not reset it.")
 
     private fun move(source: File, dest: File) {
